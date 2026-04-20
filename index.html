@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=1440, initial-scale=1"/>
+<title>門診醫囑系統 · MediOrder Workstation</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet"/>
+<link rel="stylesheet" href="styles.css"/>
+
+<script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" integrity="sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y" crossorigin="anonymous"></script>
+</head>
+<body data-theme="light" data-density="normal">
+<div id="root"></div>
+
+<script src="data.js"></script>
+<script type="text/babel" src="components-shell.jsx"></script>
+<script type="text/babel" src="components-chart.jsx"></script>
+<script type="text/babel" src="components-soap.jsx"></script>
+<script type="text/babel" src="components-rx.jsx"></script>
+<script type="text/babel" src="components-orders.jsx"></script>
+<script type="text/babel" src="components-imaging.jsx"></script>
+<script type="text/babel" src="components-schedule.jsx"></script>
+
+<script type="text/babel">
+const { useState, useEffect } = React;
+
+// Tweak defaults (EDITMODE block for persistence)
+const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
+  "theme": "dark",
+  "density": "normal",
+  "sidebarCollapsed": true,
+  "fontScale": 100
+}/*EDITMODE-END*/;
+
+function App() {
+  const saved = (() => { try { return JSON.parse(localStorage.getItem('medi-order-state') || '{}'); } catch { return {}; } })();
+  const [tab, setTab] = useState(saved.tab || 'roster');
+  const [activeMrn, setActiveMrn] = useState(saved.activeMrn || CLINIC_DATA.activePatient.mrn);
+  const [theme, setTheme] = useState(saved.theme || TWEAK_DEFAULTS.theme);
+  const [density, setDensity] = useState(saved.density || TWEAK_DEFAULTS.density);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(saved.sidebarCollapsed || false);
+  const [tweaksOpen, setTweaksOpen] = useState(false);
+  const [statusMsg, setStatusMsg] = useState('');
+  const [toasts, setToasts] = useState([]);
+
+  useEffect(() => {
+    document.body.dataset.theme = theme;
+    document.body.dataset.density = density;
+    localStorage.setItem('medi-order-state', JSON.stringify({ tab, activeMrn, theme, density, sidebarCollapsed }));
+  }, [tab, activeMrn, theme, density, sidebarCollapsed]);
+
+  // Tweaks host contract
+  useEffect(() => {
+    const handler = (e) => {
+      const d = e.data;
+      if (!d || typeof d !== 'object') return;
+      if (d.type === '__activate_edit_mode') setTweaksOpen(true);
+      else if (d.type === '__deactivate_edit_mode') setTweaksOpen(false);
+    };
+    window.addEventListener('message', handler);
+    try { window.parent.postMessage({ type: '__edit_mode_available' }, '*'); } catch (_) {}
+    return () => window.removeEventListener('message', handler);
+  }, []);
+
+  const persist = (edits) => {
+    try { window.parent.postMessage({ type: '__edit_mode_set_keys', edits }, '*'); } catch (_) {}
+  };
+
+  const pushToast = (text, kind = '') => {
+    const id = Date.now() + Math.random();
+    setToasts(ts => [...ts, { id, text, kind }]);
+    setTimeout(() => setToasts(ts => ts.filter(t => t.id !== id)), 2600);
+  };
+
+  const currentPatient = CLINIC_DATA.activePatient;
+
+  const onSelect = (p) => {
+    setActiveMrn(p.mrn);
+    if (tab === 'roster') setTab('chart');
+    pushToast(`已切換至 ${p.name} (${p.mrn})`);
+  };
+
+  const counts = {
+    roster: CLINIC_DATA.queue.filter(q => q.status === 'waiting').length,
+    rx: 3,
+    orders: 6,
+    labs: 3,
+    imaging: 1,
+    schedule: 8,
+  };
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); pushToast('已儲存草稿', 'ok'); }
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); pushToast('醫囑已送簽 → 藥局 / 檢驗科', 'ok'); }
+      if ((e.metaKey || e.ctrlKey) && e.key === 'k') { e.preventDefault(); document.querySelector('.topbar input')?.focus(); }
+      // tab shortcuts 1-8
+      if (!e.metaKey && !e.ctrlKey && !e.altKey && /^[1-8]$/.test(e.key) && document.activeElement.tagName !== 'INPUT' && document.activeElement.tagName !== 'TEXTAREA' && document.activeElement.tagName !== 'SELECT') {
+        setTab(TABS[parseInt(e.key)-1].id);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const mainLayout =
+    tab === 'roster' ? 'no-right' :
+    sidebarCollapsed ? 'collapsed-left' : '';
+
+  return (
+    <div className="app">
+      <TopBar theme={theme}
+        onToggleTheme={() => { const t = theme === 'dark' ? 'light' : 'dark'; setTheme(t); persist({theme:t}); }}
+        onOpenTweaks={() => setTweaksOpen(v => !v)}
+        currentPatient={currentPatient}
+      />
+      <TabBar active={tab} onChange={setTab} counts={counts}/>
+
+      <div className={`main ${mainLayout}`}>
+        {tab === 'roster' ? (
+          <>
+            <QueueSidebar patients={CLINIC_DATA.queue} active={activeMrn} onSelect={onSelect} collapsed={sidebarCollapsed}/>
+            <RosterView queue={CLINIC_DATA.queue} activeMrn={activeMrn} onSelect={onSelect}/>
+          </>
+        ) : (
+          <>
+            <QueueSidebar patients={CLINIC_DATA.queue} active={activeMrn} onSelect={onSelect} collapsed={sidebarCollapsed}/>
+            <div className="col" style={{overflow:'hidden'}}>
+              {tab === 'chart' && <ChartView p={currentPatient}/>}
+              {tab === 'soap' && <SoapView p={currentPatient}/>}
+              {tab === 'rx' && <RxView p={currentPatient}/>}
+              {tab === 'orders' && <OrdersView p={currentPatient}/>}
+              {tab === 'labs' && <LabsView p={currentPatient}/>}
+              {tab === 'imaging' && <ImagingView p={currentPatient}/>}
+              {tab === 'schedule' && <ScheduleView/>}
+            </div>
+          </>
+        )}
+      </div>
+
+      <StatusBar msg={statusMsg}/>
+
+      {/* Tweaks panel */}
+      <div className={`tweaks-panel ${tweaksOpen ? 'open' : ''}`}>
+        <div className="th">
+          <Icon name="sliders" size={14}/> <span>Tweaks</span>
+          <span style={{flex:1}}/>
+          <button className="btn xs ghost" onClick={()=>setTweaksOpen(false)}><Icon name="x" size={12}/></button>
+        </div>
+        <div className="tb">
+          <div>
+            <label>主題</label>
+            <div className="seg" style={{width:'100%'}}>
+              <button style={{flex:1}} className={theme==='light'?'active':''} onClick={()=>{setTheme('light'); persist({theme:'light'});}}>明亮</button>
+              <button style={{flex:1}} className={theme==='dark'?'active':''} onClick={()=>{setTheme('dark'); persist({theme:'dark'});}}>深色</button>
+            </div>
+          </div>
+          <div>
+            <label>資訊密度</label>
+            <div className="seg" style={{width:'100%'}}>
+              <button style={{flex:1}} className={density==='compact'?'active':''} onClick={()=>{setDensity('compact'); persist({density:'compact'});}}>緊湊</button>
+              <button style={{flex:1}} className={density==='normal'?'active':''} onClick={()=>{setDensity('normal'); persist({density:'normal'});}}>標準</button>
+            </div>
+          </div>
+          <div>
+            <label>候診清單側欄</label>
+            <div className="seg" style={{width:'100%'}}>
+              <button style={{flex:1}} className={!sidebarCollapsed?'active':''} onClick={()=>{setSidebarCollapsed(false); persist({sidebarCollapsed:false});}}>展開</button>
+              <button style={{flex:1}} className={sidebarCollapsed?'active':''} onClick={()=>{setSidebarCollapsed(true); persist({sidebarCollapsed:true});}}>收合</button>
+            </div>
+          </div>
+          <div style={{fontSize:11, color:'var(--ink-3)', lineHeight:1.5, borderTop:'1px solid var(--border)', paddingTop:10}}>
+            <div style={{fontWeight:600, color:'var(--ink-2)', marginBottom:4}}>快捷鍵</div>
+            <div>⌘K · 搜尋</div>
+            <div>⌘S · 暫存 / ⌘↩ · 送簽</div>
+            <div>1–8 · 切換分頁</div>
+          </div>
+        </div>
+      </div>
+
+      {/* Toasts */}
+      <div className="toast-stack">
+        {toasts.map(t => <div key={t.id} className={`toast ${t.kind}`}><Icon name={t.kind === 'ok' ? 'check' : 'info'} size={12}/> {t.text}</div>)}
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
